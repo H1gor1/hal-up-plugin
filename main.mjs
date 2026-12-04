@@ -29,13 +29,11 @@ export default function activate(orca) {
         throw new Error('Selecione uma worktree Git em um host POSIX compatível.')
       }
       const { settings } = await orca.host.call('settings.get', {}, { signal })
-      const { runnerPath, configPath } = settings
-      if (!isPosixPath(runnerPath) || !isPosixPath(configPath)) {
-        throw new Error(
-          'Configure os caminhos absolutos do runner e do arquivo privado no HAL Isolado.'
-        )
+      const { runnerPath } = settings
+      if (!isPosixPath(runnerPath)) {
+        throw new Error('Configure o caminho absoluto do runner no HAL Isolado.')
       }
-      const args = [runnerPath, '--config', configPath, '--worktree', workspace.path, ...command]
+      const args = [runnerPath, '--worktree', workspace.path, ...command]
       await orca.host.call(
         'terminal.create',
         {

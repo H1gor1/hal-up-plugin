@@ -28,7 +28,7 @@ def git(directory, *args, required=True):
     return None
 
 
-def private(path, *, directory=False):
+def private(path, *, directory=False, local_config=None):
     require(isinstance(path, (Path, str)) and Path(path).is_absolute(), "Use um caminho absoluto para arquivos privados.")
     raw = Path(path)
     resolved = raw.resolve(strict=True)
@@ -38,47 +38,67 @@ def private(path, *, directory=False):
     require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0,
             "Use arquivo privado 0600 e diretório privado 0700 pertencentes ao usuário atual.")
     location = resolved if directory else resolved.parent
+    if local_config is not None and location.is_relative_to(local_config):
+        return resolved
     require(not any(os.path.lexists(parent / ".git") for parent in (location, *location.parents))
             and git(location, "rev-parse", "--absolute-git-dir", required=False) is None,
             "Arquivos privados, estado e backups devem ficar fora de todo repositório Git.")
     return resolved
 
 
-def private_file(path):
+def private_file(path, *, local_config=None):
     require(isinstance(path, (Path, str)) and Path(path).is_absolute(), "Informe um caminho privado absoluto.")
-    private(Path(path).parent, directory=True)
-    return private(path)
+    private(Path(path).parent, directory=True, local_config=local_config)
+    return private(path, local_config=local_config)
 
 
-def git_identity(path, configured_common):
+def git_identity(path):
     worktree = Path(path).resolve(strict=True)
     require(Path(git(worktree, "rev-parse", "--show-toplevel")).resolve() == worktree,
             "Selecione a raiz de uma worktree.")
     admin = Path(git(worktree, "rev-parse", "--absolute-git-dir")).resolve()
     common = Path(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
     require(admin.parent == common / "worktrees", "Use uma worktree vinculada. Na raiz, continue usando hal up.")
-    require(isinstance(configured_common, str) and Path(configured_common).is_absolute()
-            and common == Path(configured_common).resolve(strict=True),
-            "Esta worktree pertence a outro projeto Git.")
+    first = git(worktree, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0]
+    require(first.startswith("worktree "), "O Git não informou o checkout principal.")
+    primary = Path(first.removeprefix("worktree ")).resolve(strict=True)
+    primary_top = git(primary, "rev-parse", "--show-toplevel", required=False)
+    require(primary_top is not None and Path(primary_top).resolve() == primary,
+            "O repositório precisa de um checkout principal acessível.")
     owner = hashlib.sha256(os.fsencode(admin)).hexdigest()
-    return worktree, f"halwt-{owner[:24]}", owner
+    return worktree, primary, common, f"halwt-{owner[:24]}", owner
 
 
-def config_file(directory, value):
+def config_file(directory, value, local_config):
     require(isinstance(value, str) and value, "Informe um arquivo Compose/env privado.")
     candidate = directory / value
     require(candidate.resolve(strict=True).is_relative_to(directory), "Mantenha Compose/env na pasta de configuração.")
-    return private_file(candidate)
+    return private_file(candidate, local_config=local_config)
 
 
-def read_config(filename):
-    path = private_file(filename)
+def read_config(filename, common):
+    local_config = common / "hal-isolado" if filename is None else None
+    if local_config is not None:
+        filename = local_config / "project.json"
+        require(filename.is_file(), f"Crie a configuração do HAL no checkout principal: {filename}")
+        private(local_config, directory=True, local_config=local_config)
+    path = private_file(filename, local_config=local_config)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (ValueError, UnicodeError):
         raise HalError("Configuração privada com JSON inválido.") from None
-    require(isinstance(raw, dict) and set(raw) <= {"gitCommonDir", "composeFiles", "envFile", "gateway", "database"},
+    require(isinstance(raw, dict) and set(raw) <= {
+        "gitCommonDir", "rootComposeFiles", "composeFiles", "envFile", "gateway", "database"
+    },
             "Campo de projeto fora do contrato.")
+    if local_config is None or "gitCommonDir" in raw:
+        expected = raw.get("gitCommonDir")
+        require(isinstance(expected, str) and Path(expected).is_absolute()
+                and common == Path(expected).resolve(strict=True),
+                "Esta configuração pertence a outro projeto Git.")
+    root_files = raw.get("rootComposeFiles", [])
+    require(isinstance(root_files, list) and all(isinstance(item, str) and item for item in root_files),
+            "Informe rootComposeFiles como lista de caminhos do checkout principal.")
     compose_files = raw.get("composeFiles")
     require(isinstance(compose_files, list) and compose_files, "Informe composeFiles em ordem.")
     gateway = raw.get("gateway")
@@ -106,13 +126,23 @@ def read_config(filename):
         source["container"] = name(source["container"], "Identificador do container de origem inválido.")
         source["connection"] = db_settings(engine, source["connection"], source=True)
     raw["dir"] = path.parent
+    raw["localConfig"] = local_config
     return raw
 
 
-def plan_compose(compose, config, worktree):
+def plan_compose(compose, config, worktree, primary):
     directory = config["dir"]
-    files = [config_file(directory, file) for file in config["composeFiles"]]
-    env_file = config_file(directory, config.get("envFile"))
+    local_config = config["localConfig"]
+    files = []
+    for file in config.get("rootComposeFiles", []):
+        relative = Path(file)
+        path = (primary / relative).resolve(strict=True)
+        require(not relative.is_absolute() and path.is_relative_to(primary) and path.is_file()
+                and not any(part == ".git" for part in path.relative_to(primary).parts),
+                "Use arquivos Compose da raiz dentro do checkout principal.")
+        files.append(path)
+    files.extend(config_file(directory, file, local_config) for file in config["composeFiles"])
+    env_file = config_file(directory, config.get("envFile"), local_config)
     compose.resolve(files, env_file, (worktree, directory / "assets"))
 
 
@@ -179,7 +209,7 @@ def refresh(compose, state, marker, arguments):
 
 def main():
     parser = argparse.ArgumentParser(description="Opera uma stack HAL isolada em uma worktree vinculada.")
-    parser.add_argument("--config", required=True, help="Caminho absoluto da configuração privada.")
+    parser.add_argument("--config", help="Caminho absoluto alternativo para uso pelo terminal.")
     parser.add_argument("--worktree", default=".", help="Raiz da worktree. Padrão: diretório atual.")
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("plan", "up", "status", "stop"):
@@ -191,19 +221,19 @@ def main():
 
     require(sys.platform in ("linux", "darwin"), "Use Linux, macOS ou um host Linux via SSH/WSL.")
     os.umask(0o077)
-    config = read_config(arguments.config)
-    worktree, project, owner = git_identity(arguments.worktree, config.get("gitCommonDir"))
+    worktree, primary, common, project, owner = git_identity(arguments.worktree)
+    config = read_config(arguments.config, common)
     print(f"Projeto isolado {project}", flush=True)
-    compose = Compose(config, worktree, project, owner)
+    compose = Compose(config, worktree, primary, project, owner)
     if arguments.action == "plan":
-        plan_compose(compose, config, worktree)
+        plan_compose(compose, config, worktree, primary)
         print(f"Compose validado. Banco: {config['database']['engine']}.")
         return
     with lock_project(project) as state:
         compose.check_daemon()
         marker = state / f"{project}.refresh-pending"
         if arguments.action in ("up", "refresh"):
-            plan_compose(compose, config, worktree)
+            plan_compose(compose, config, worktree, primary)
             compose.check_resources()
             if arguments.action == "refresh":
                 refresh(compose, state, marker, arguments)

@@ -53,7 +53,7 @@ def cleanup(env, projects):
                 run("docker", resource, *commands, resource_id, env=env)
 
 
-def live_proof(env, hal, git_dir, work_a, work_b, scratch, postgres_image):
+def live_proof(env, hal, git_dir, work_a, work_b, scratch, config_dir, postgres_image):
     for image in ("nginx:alpine", postgres_image):
         run("docker", "image", "inspect", "--format", "{{.Id}}", image, env=env)
     projects = {}
@@ -107,10 +107,10 @@ def live_proof(env, hal, git_dir, work_a, work_b, scratch, postgres_image):
         with archive.open("xb") as output:
             subprocess.run(["docker", "exec", db_id(first), "pg_dump", "-U", "postgres", "-Fc", "app"],
                            env=env, stdout=output, stderr=subprocess.DEVNULL, check=True)
-        original = (scratch / "compose.yaml").read_text()
-        write(scratch / "compose.yaml", "compose inválido temporário")
+        original = (config_dir / "compose.yaml").read_text()
+        write(config_dir / "compose.yaml", "compose inválido temporário")
         hal(work_b, "stop")
-        write(scratch / "compose.yaml", original)
+        write(config_dir / "compose.yaml", original)
         assert "running" in hal(work_a, "status")
         assert "exited" in hal(work_b, "status")
         hal(work_b, "up")
@@ -122,7 +122,7 @@ def live_proof(env, hal, git_dir, work_a, work_b, scratch, postgres_image):
         sql(first, "update fixture set id = 57")
         assert sql(second, "select id from fixture") == "42"
         hal(work_b, "stop")
-        config = scratch / "project.json"
+        config = config_dir / "project.json"
         current = json.loads(config.read_text())
         current["database"]["source"] = {"container": f"{first}-db-1", "connection": {"database": "app"}}
         write(config, json.dumps(current))
@@ -169,15 +169,17 @@ def main():
             "postgres:16-alpine", args.postgres_image
         )
         config = json.loads((PACKAGE / "examples" / "project.json").read_text())
-        config["gitCommonDir"] = str(root / ".git")
-        config_path = scratch / "project.json"
-        compose_path = scratch / "compose.yaml"
+        config_dir = root / ".git" / "hal-isolado"
+        config_dir.mkdir()
+        config_path = config_dir / "project.json"
+        compose_path = config_dir / "compose.yaml"
         secret = secrets.token_hex() + "$WORKTREE"
-        write(scratch / "runtime.env", f"PILOT_DB_PASSWORD='{secret}'\n")
+        write(config_dir / "runtime.env", f"PILOT_DB_PASSWORD='{secret}'\n")
 
-        def hal(work, *operation, expected=0):
+        def hal(work, *operation, expected=0, explicit_config=None):
+            profile = ["--config", str(explicit_config)] if explicit_config else []
             result = subprocess.run(
-                [sys.executable, str(PACKAGE / "runner" / "hal_isolado.py"), "--config", str(config_path),
+                [sys.executable, str(PACKAGE / "runner" / "hal_isolado.py"), *profile,
                  "--worktree", str(work), *operation], capture_output=True, text=True, env=env,
             )
             output = result.stdout + result.stderr
@@ -214,9 +216,50 @@ def main():
         config_path.chmod(0o644)
         assert "0600" in hal(work_a, "plan", expected=1)
         config_path.chmod(0o600)
-        print("Compose resolvido: três configurações, identidade estável, raízes e seis modelos inseguros recusados.")
+        write(root / "docker-compose.yaml", compose.replace("published: '0'", "published: '8080'"))
+        write(work_a / "docker-compose.yaml", "Compose inválido da worktree ativa")
+        config["rootComposeFiles"] = ["docker-compose.yaml"]
+        write(config_path, json.dumps(config))
+        write(compose_path, """services:
+  gateway:
+    ports: !override
+      - target: 80
+        published: '0'
+        host_ip: 127.0.0.1
+        protocol: tcp
+""")
+        assert "postgresql" in hal(work_a, "plan")
+        config.pop("rootComposeFiles")
+        write(config_path, json.dumps(config))
+        write(compose_path, compose)
+
+        other_root = scratch / "outro projeto"
+        other_work = scratch / "worktree do outro projeto"
+        run("git", "init", "--quiet", str(other_root), env=env)
+        run("git", "-C", str(other_root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--quiet", "--allow-empty", "-m", "fixture", env=env)
+        run("git", "-C", str(other_root), "worktree", "add", "--quiet", "-b", "fixture-a", str(other_work), env=env)
+        assert str(other_root / ".git" / "hal-isolado" / "project.json") in hal(other_work, "plan", expected=1)
+        other_config_dir = other_root / ".git" / "hal-isolado"
+        other_config_dir.mkdir()
+        write(other_config_dir / "project.json", json.dumps({
+            **config, "database": {**config["database"], "engine": "sqlserver", "target": dict(configs())["sqlserver"]},
+        }))
+        write(other_config_dir / "compose.yaml", compose.replace(":/var/lib/postgresql/data", ":/var/opt/mssql"))
+        write(other_config_dir / "runtime.env", f"PILOT_DB_PASSWORD='{secret}'\n")
+        assert "sqlserver" in hal(other_work, "plan")
+        assert "postgresql" in hal(work_a, "plan")
+
+        external = scratch / "legacy-project.json"
+        write(external, json.dumps({**config, "gitCommonDir": str(root / ".git")}))
+        write(scratch / "compose.yaml", compose)
+        write(scratch / "runtime.env", f"PILOT_DB_PASSWORD='{secret}'\n")
+        assert "postgresql" in hal(work_a, "plan", explicit_config=external)
+        assert "outro projeto Git" in hal(other_work, "plan", explicit_config=external, expected=1)
+
+        print("Compose resolvido: três bancos, dois projetos, origem no checkout principal e modelos inseguros recusados.")
         if args.live:
-            live_proof(env, hal, root / ".git", work_a, work_b, scratch, args.postgres_image)
+            live_proof(env, hal, root / ".git", work_a, work_b, scratch, config_dir, args.postgres_image)
 
 
 if __name__ == "__main__":

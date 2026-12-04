@@ -7,29 +7,31 @@ Plugin local do Orca e runner para executar uma stack HAL em cada worktree Git v
 Requer Orca 1.4.248 ou superior, Python 3.10+, Git 2.31+, Docker Engine 28+ com socket Unix local e Docker Compose com `config --format json` e `up --wait`. O piloto foi executado em Linux. Em um host SSH ou WSL, rode o runner e o Docker no próprio host da worktree. Use um terminal com shell compatível com aspas POSIX.
 
 1. Copie esta pasta para um local privado e estável. Instale pelo menu de Plugins do Orca ou execute `orca plugin install /caminho/absoluto/hal-isolado --json`. O Orca pede sua aprovação para ler workspaces, abrir um terminal e consultar as configurações do plugin.
-2. Nas configurações do HAL Isolado, aponte `runnerPath` para `runner/hal_isolado.py` e `configPath` para o JSON privado do projeto. Use caminhos absolutos acessíveis no host da worktree. O plugin usa um projeto configurado por vez.
-3. Selecione uma worktree vinculada ao projeto e use **HAL isolado: Preparar e subir**, **HAL isolado: Consultar** ou **HAL isolado: Parar** na paleta. O terminal aberto nessa worktree mostra o andamento e a URL do gateway.
+2. Nas configurações do HAL Isolado, aponte `runnerPath` para o caminho absoluto de `runner/hal_isolado.py` no host da worktree. Esse é o único caminho configurado no plugin.
+3. Selecione uma worktree vinculada e use **HAL isolado: Preparar e subir**, **HAL isolado: Consultar** ou **HAL isolado: Parar** na paleta. O runner encontra o checkout principal do repositório pelo Git e carrega o perfil desse projeto. O terminal da worktree vinculada mostra o andamento e a URL do gateway.
 
 ## Configuração do projeto
 
-Use uma pasta local fora de qualquer Git, com modo `0700`. Copie [project.json](examples/project.json) e [compose.yaml](examples/compose.yaml) como ponto de partida, com modo `0600`, e crie ali o `runtime.env` com o mesmo modo. Configure os valores nesse arquivo privado e obtenha `gitCommonDir` na raiz do projeto com `git rev-parse --path-format=absolute --git-common-dir`. Atualize a seção `database` para o banco escolhido. O Compose do exemplo é só uma demonstração com PostgreSQL e Nginx públicos.
+Prepare um perfil local por repositório. O runner procura `hal-isolado/project.json` no Git comum do checkout principal, normalmente `.git/hal-isolado/project.json`. Todas as worktrees desse repositório usam o mesmo perfil. Outro projeto tem seu próprio perfil e é selecionado automaticamente ao trocar de worktree.
 
-- Use `composeFiles` para listar, em ordem, os arquivos Compose privados da stack. Use imagens prontas de confiança. Defina as variáveis locais de cada serviço para que os endpoints de banco, discovery, cache, filas e configuração apontem para os nomes dos serviços da rede `default`. O gateway também participa da rede `ingress` e publica um único destino TCP no loopback IPv4, com porta de host atribuída pelo Docker. A rede `default` fica em modo isolado e a rede separada do gateway permite a publicação.
-- Use `HAL_ISOLATED_WORKTREE` em binds somente leitura para servir arquivos da worktree selecionada. O runner também aceita binds somente leitura de `assets/` na pasta privada para arquivos como proxy, TLS ou configuração do aplicativo. Use volumes locais declarados sem nomes fixos para dados de cada worktree. Configure o banco para usar `dataVolume` em `dataMount` e inclua um healthcheck de prontidão.
+Veja o local exato de qualquer worktree do projeto com `git rev-parse --path-format=absolute --git-common-dir`. Crie a pasta `hal-isolado` nesse diretório Git com modo `0700`. Copie [project.json](examples/project.json) e [compose.yaml](examples/compose.yaml) como ponto de partida, com modo `0600`, e crie ali o `runtime.env` com o mesmo modo. Atualize a seção `database` para o banco escolhido. O Compose do exemplo é uma demonstração com PostgreSQL e Nginx públicos. Quem usava a configuração da v0.1.0 pode mover o perfil e seus arquivos auxiliares para essa pasta.
+
+- Para reaproveitar Compose do checkout principal, liste os caminhos relativos em `rootComposeFiles`. Depois liste em `composeFiles` os arquivos privados que substituem portas, rede e outras configurações necessárias ao isolamento. Use imagens prontas de confiança. Defina os endpoints internos por nome de serviço na rede `default`. O gateway usa também a rede `ingress` e publica uma única porta dinâmica no loopback IPv4.
+- `HAL_ISOLATED_PRIMARY` aponta para o checkout principal e `HAL_ISOLATED_WORKTREE` para a worktree que vai executar a stack. Use a segunda variável em binds somente leitura do código. O runner também aceita binds somente leitura de `assets/` na pasta privada para arquivos como proxy, TLS ou configuração do aplicativo. Use volumes locais sem nomes fixos. Configure o banco para usar `dataVolume` em `dataMount` e inclua um healthcheck de prontidão.
 - Ajuste OIDC, redirect URIs, CORS, cookies, TLS e rotas do seu projeto no Compose, no arquivo de ambiente privado ou nos arquivos montados. Configure o proxy para encaminhar o host de entrada com a porta e recupere a origem com **Consultar** antes de registrar o callback. A porta pode mudar após uma parada. Em host remoto, a URL se refere ao loopback desse host.
 - Use o modelo isolado em vez de reaplicar o Compose gerado pelo HAL. O runner recusa redes e volumes externos, portas extras, nomes fixos, perfis, serviços privilegiados, builds e binds graváveis. O Compose isolado precisa substituir essas propriedades na configuração resolvida. O HAL 4.17.0 e sua configuração da raiz seguem independentes.
 
-O runner resolve e valida o Compose em memória. O Docker recebe esse modelo por stdin e cria somente recursos com a identidade da worktree. A saída de Docker e dos clientes de banco é capturada ou descartada e os containers usam o driver de log `none`. Guarde credenciais e artefatos fora da pasta do plugin e de qualquer Git. Use um daemon confiável e dados autorizados para desenvolvimento. Quem controla o Docker pode inspecionar o ambiente e o filesystem dos containers.
+O runner resolve e valida o Compose em memória. O Docker recebe esse modelo por stdin e cria somente recursos com a identidade da worktree. A saída de Docker e dos clientes de banco é capturada ou descartada e os containers usam o driver de log `none`. Guarde credenciais no perfil privado e backups fora do Git. Use um daemon confiável e dados autorizados para desenvolvimento. Quem controla o Docker pode inspecionar o ambiente e o filesystem dos containers.
 
 ## Fluxo pelo terminal
 
-Nos exemplos, a variável de shell `HAL_RUNNER` aponta para o arquivo Python e `HAL_CONFIG` aponta para a configuração privada. Execute a partir da raiz da worktree ou passe `--worktree /caminho/absoluto`.
+Nos exemplos, `HAL_RUNNER` aponta para o arquivo Python. Execute a partir da raiz da worktree vinculada ou passe `--worktree /caminho/absoluto`. A opção explícita `--config` continua disponível para um perfil externo que declare o `gitCommonDir` correspondente.
 
 ```sh
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" plan
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" up
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" status
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" stop
+python3 "$HAL_RUNNER" plan
+python3 "$HAL_RUNNER" up
+python3 "$HAL_RUNNER" status
+python3 "$HAL_RUNNER" stop
 ```
 
 `plan` lê o modelo sem criar recursos no Docker. `up` espera a prontidão declarada e reaproveita os volumes. `status` e `stop` consultam os containers que pertencem à worktree e funcionam mesmo se um arquivo Compose ficar inválido. Para esses comandos, mantenha o JSON de projeto válido e o gateway configurado como no deploy. O runner para containers e conserva os dados, a rede e os volumes.
@@ -37,8 +39,8 @@ python3 "$HAL_RUNNER" --config "$HAL_CONFIG" stop
 Atualize a cópia explicitamente com a stack parada. A ação **HAL isolado: Clonar dados da raiz** usa a origem configurada em `database.source`. O runner só sobe o banco de destino para aplicar o backup, depois o para. Use uma origem confiável e compatível com a versão do destino. Restaurar um backup pode executar código fornecido pelo próprio artefato, por exemplo funções no PostgreSQL. Se a restauração falhar após iniciar, `up` fica bloqueado até um `refresh` concluir. Se uma interrupção deixou o banco ativo, faça `stop` antes de repetir.
 
 ```sh
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" refresh --from-source
-python3 "$HAL_RUNNER" --config "$HAL_CONFIG" refresh --backup-file "$HAL_BACKUP"
+python3 "$HAL_RUNNER" refresh --from-source
+python3 "$HAL_RUNNER" refresh --backup-file "$HAL_BACKUP"
 ```
 
 Use uma dessas opções por execução. `--backup-file` exige caminho absoluto para arquivo regular privado num diretório privado, ambos fora do Git. Para `--from-source`, adicione `database.source` com `container` e `connection`. O container de origem deve estar ativo no mesmo daemon e fora desta stack. As conexões nativas usam o loopback dentro de cada container. Configure `database`, `user`, `port` e `passwordEnv` conforme o motor. `passwordEnv` contém somente o **nome** da variável já disponível no container. O arquivo nativo temporário é removido ao fim pelo runner. Uma interrupção forçada pode deixar arquivos em `~/.local/state/hal-isolado` ou no diretório de staging do banco.

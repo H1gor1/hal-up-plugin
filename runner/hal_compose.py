@@ -160,13 +160,17 @@ def validate_model(model, project, owner, gateway, database, roots):
 
 
 class Compose:
-    def __init__(self, config, worktree, project, owner):
+    def __init__(self, config, worktree, primary, project, owner):
         self.project = project
         self.owner = owner
         self.gateway = config["gateway"]
         self.database = config["database"]
         self.env = {key: os.environ[key] for key in ("PATH", "HOME", "DOCKER_CONFIG") if key in os.environ}
-        self.env.update(HAL_ISOLATED_WORKTREE=str(worktree), HAL_ISOLATED_PROJECT=project)
+        self.env.update(
+            HAL_ISOLATED_WORKTREE=str(worktree),
+            HAL_ISOLATED_PRIMARY=str(primary),
+            HAL_ISOLATED_PROJECT=project,
+        )
         self.prefix = ["compose", "--project-directory", str(worktree), "--project-name", project]
 
     def resolve(self, compose_files, env_file, roots):

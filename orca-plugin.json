@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "hal-isolado",
   "name": "HAL Isolado",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Opera uma stack HAL independente na worktree ativa.",
   "engines": { "orca": ">=1.4.248" },
   "pluginApi": 1,
@@ -24,12 +24,6 @@
       {
         "key": "runnerPath",
         "title": "Caminho absoluto do runner Python no host da worktree",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "configPath",
-        "title": "Caminho absoluto da configuração privada do projeto no mesmo host",
         "type": "string",
         "default": ""
       }

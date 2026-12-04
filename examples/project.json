@@ -1,5 +1,4 @@
 {
-  "gitCommonDir": "/caminho/absoluto/projeto/.git",
   "composeFiles": ["compose.yaml"],
   "envFile": "runtime.env",
   "gateway": {

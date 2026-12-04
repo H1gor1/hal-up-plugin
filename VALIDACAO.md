@@ -11,6 +11,8 @@
 
 A validação final confirmou os quatro comandos no Orca e repetiu a prova Docker com PostgreSQL 10.5, incluindo restore por arquivo e restore nativo. A restauração usa uma operação de remoção da cópia compatível com essa versão.
 
+Na v0.2.0, a prova usou dois repositórios com worktrees de mesmo nome, e confirmou que cada uma carregou o perfil do seu checkout principal. Também verificou um Compose do checkout principal com override local e um arquivo inválido de mesmo nome na worktree ativa. O fluxo Docker com PostgreSQL 10.5 passou pelo caminho de configuração automática.
+
 ## Como reproduzir
 
 ```sh
