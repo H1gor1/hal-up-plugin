@@ -163,6 +163,7 @@ class Compose:
     def __init__(self, config, worktree, primary, project, owner):
         self.project = project
         self.owner = owner
+        self.primary = primary
         self.gateway = config["gateway"]
         self.database = config["database"]
         self.env = {key: os.environ[key] for key in ("PATH", "HOME", "DOCKER_CONFIG") if key in os.environ}
@@ -177,6 +178,9 @@ class Compose:
         files = [arg for path in compose_files for arg in ("-f", str(path))]
         model = decode(self.docker(*self.prefix, "--env-file", str(env_file), *files, "config", "--format", "json",
                                    step="Resolução do Compose", capture=True), "Compose")
+        self.use_model(model, roots)
+
+    def use_model(self, model, roots):
         validate_model(model, self.project, self.owner, self.gateway, self.database, roots)
         self.snapshot = json.dumps(escape_dollars(model)).encode()
         self.volumes = tuple(volume["name"] for volume in model.get("volumes", {}).values())
@@ -242,18 +246,35 @@ class Compose:
         if active:
             self.docker("stop", *active, step="Parada da stack")
 
-    def status(self):
+    def status_details(self):
         containers = self.containers()
-        for _, service, state in sorted(containers, key=lambda row: row[1]):
-            print(f"{service} {state}")
-        if not containers:
-            print("Stack ainda sem containers.")
+        result = {
+            "services": [{"name": service, "state": state}
+                         for _, service, state in sorted(containers, key=lambda row: row[1])],
+            "url": None,
+        }
         gateways = [container for container, service, state in containers
                     if service == self.gateway["service"] and state == "running"]
         if gateways:
             require(len(gateways) == 1, "Gateway duplicado.")
-            raw = self.docker("port", gateways[0], f"{self.gateway['port']}/tcp",
-                              step="Consulta da porta do gateway", capture=True)
+            target = self.gateway["port"]
+            args = (f"{target}/tcp",) if target else ()
+            raw = self.docker("port", gateways[0], *args, step="Consulta da porta do gateway", capture=True)
             endpoint = raw.decode().strip()
+            scheme = self.gateway["scheme"]
+            if not target:
+                port, separator, endpoint = endpoint.partition(" -> ")
+                require(separator and re.fullmatch(r"[0-9]+/tcp", port), "Endpoint do gateway inesperado.")
+                scheme = "https" if port == "443/tcp" else "http"
             require(re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", endpoint), "Endpoint do gateway inesperado.")
-            print(f"Gateway {self.gateway['scheme']}://{endpoint}")
+            result["url"] = f"{scheme}://{endpoint}"
+        return result
+
+    def status(self):
+        result = self.status_details()
+        for service in result["services"]:
+            print(f"{service['name']} {service['state']}")
+        if not result["services"]:
+            print("Stack ainda sem containers.")
+        if result["url"]:
+            print(f"Gateway {result['url']}")

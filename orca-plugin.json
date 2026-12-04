@@ -3,17 +3,27 @@
   "execution": "trusted-worker",
   "id": "hal-isolado",
   "name": "HAL Isolado",
-  "version": "0.2.0",
-  "description": "Opera uma stack HAL independente na worktree ativa.",
-  "engines": { "orca": ">=1.4.248" },
+  "version": "0.3.0",
+  "description": "Acompanha projetos e stacks HAL isoladas por worktree.",
+  "engines": { "orca": ">=1.4.288" },
   "pluginApi": 1,
   "main": "main.mjs",
   "capabilities": [
     { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
     { "kind": "terminal:send" },
     { "kind": "settings:own" }
   ],
   "contributes": {
+    "panels": [
+      {
+        "id": "environments",
+        "title": "HAL Isolado",
+        "icon": "database",
+        "entry": "panel.tsx",
+        "ui": "components"
+      }
+    ],
     "commands": [
       { "id": "hal-isolado.up", "title": "HAL isolado: Preparar e subir", "when": "workspace" },
       { "id": "hal-isolado.status", "title": "HAL isolado: Consultar", "when": "workspace" },
@@ -23,7 +33,8 @@
     "settings": [
       {
         "key": "runnerPath",
-        "title": "Caminho absoluto do runner Python no host da worktree",
+        "title": "Caminho alternativo do runner no host",
+        "description": "Deixe vazio para usar o runner incluído no plugin em worktrees locais.",
         "type": "string",
         "default": ""
       }

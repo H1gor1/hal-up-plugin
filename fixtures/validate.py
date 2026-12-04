@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.request import ProxyHandler, build_opener
 
 
@@ -147,6 +148,73 @@ def live_proof(env, hal, git_dir, work_a, work_b, scratch, config_dir, postgres_
         cleanup(env, projects)
 
 
+def automatic_proof(env, hal, primary, worktree, config_dir, image, secret):
+    config_dir.rename(config_dir.with_name("manual-profile"))
+    (primary / ".variables.env").write_text(f"PILOT_DB_PASSWORD='{secret}'\n")
+    (primary / ".hal.json").write_text('{"routes":{"compras":"http://localhost"}}')
+    (primary / "docker-database.yml").write_text(f"""services:
+  database:
+    image: {image}
+    env_file: [variables.env]
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${{PILOT_DB_PASSWORD}}
+    ports: ['5432:5432']
+    volumes: [pg:/var/lib/postgresql/data]
+volumes:
+  pg: {{}}
+networks:
+  default: {{external: true, name: siganet}}
+""")
+    (primary / "docker-dependencies.yml").write_text("""services:
+  hal-gateway:
+    image: nginx:alpine
+    ports: ['80:80']
+""")
+    main_info = json.loads(hal(primary, "inspect"))
+    pending = json.loads(hal(worktree, "inspect"))
+    assert main_info["primary"] and main_info["mode"] == "automatic"
+    assert pending["engine"] == "postgresql" and pending["clone"] and pending["services"] == []
+    admin = Path(run("git", "-C", str(worktree), "rev-parse", "--absolute-git-dir", env=env).strip())
+    owner = hashlib.sha256(os.fsencode(admin)).hexdigest()
+    project = f"halwt-{owner[:24]}"
+    source = run(
+        "docker", "run", "--detach", "--rm", "--network", "none",
+        "--label", f"com.docker.compose.project.working_dir={primary}",
+        "--label", "com.docker.compose.service=database",
+        "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_DB=app", image,
+        env={**env, "POSTGRES_PASSWORD": secret},
+    ).strip()
+    try:
+        for _ in range(40):
+            check = subprocess.run(
+                ["docker", "exec", source, "pg_isready", "-q", "-h", "127.0.0.1"],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if check.returncode == 0:
+                break
+            time.sleep(0.25)
+        else:
+            raise AssertionError("O banco principal descartável não ficou pronto.")
+        run("docker", "exec", source, "psql", "-U", "postgres", "-d", "app", "-q",
+            "-c", "create table automatic_fixture as select 17 as id", env=env)
+        hal(worktree, "refresh", "--from-source")
+        hal(worktree, "up")
+        info = json.loads(hal(worktree, "inspect"))
+        assert re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/compras/", info["url"])
+        target = run("docker", "ps", "--quiet", "--no-trunc", "--filter",
+                     f"label={OWNER}={owner}", "--filter",
+                     "label=com.docker.compose.service=database", env=env).strip()
+        assert not run("docker", "port", target, env=env)
+        assert run("docker", "exec", target, "psql", "-U", "postgres", "-d", "app",
+                   "-Atq", "-c", "select id from automatic_fixture", env=env).strip() == "17"
+        hal(worktree, "stop")
+        print("HAL automático: encontrou o checkout principal, clonou PostgreSQL e abriu uma porta isolada.")
+    finally:
+        cleanup(env, {project: owner})
+        run("docker", "rm", "-f", source, env=env)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
@@ -239,7 +307,9 @@ def main():
         run("git", "-C", str(other_root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
             "commit", "--quiet", "--allow-empty", "-m", "fixture", env=env)
         run("git", "-C", str(other_root), "worktree", "add", "--quiet", "-b", "fixture-a", str(other_work), env=env)
-        assert str(other_root / ".git" / "hal-isolado" / "project.json") in hal(other_work, "plan", expected=1)
+        missing = json.loads(hal(other_work, "inspect"))
+        assert missing["mode"] == "missing" and missing["root"] == str(other_root)
+        assert "O checkout principal não tem os arquivos Docker" in hal(other_work, "plan", expected=1)
         other_config_dir = other_root / ".git" / "hal-isolado"
         other_config_dir.mkdir()
         write(other_config_dir / "project.json", json.dumps({
@@ -260,6 +330,7 @@ def main():
         print("Compose resolvido: três bancos, dois projetos, origem no checkout principal e modelos inseguros recusados.")
         if args.live:
             live_proof(env, hal, root / ".git", work_a, work_b, scratch, config_dir, args.postgres_image)
+            automatic_proof(env, hal, root, work_a, config_dir, args.postgres_image, secret)
 
 
 if __name__ == "__main__":

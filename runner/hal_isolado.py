@@ -14,6 +14,7 @@ import tempfile
 sys.dont_write_bytecode = True
 
 from hal_compose import Compose, HalError, OWNER, name, require
+from hal_auto import discover_hal, gateway_route, resolve_hal
 from hal_database import Database, ENGINES, container_path, db_settings, port
 
 
@@ -52,13 +53,14 @@ def private_file(path, *, local_config=None):
     return private(path, local_config=local_config)
 
 
-def git_identity(path):
+def git_identity(path, *, allow_primary=False):
     worktree = Path(path).resolve(strict=True)
     require(Path(git(worktree, "rev-parse", "--show-toplevel")).resolve() == worktree,
             "Selecione a raiz de uma worktree.")
     admin = Path(git(worktree, "rev-parse", "--absolute-git-dir")).resolve()
     common = Path(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
-    require(admin.parent == common / "worktrees", "Use uma worktree vinculada. Na raiz, continue usando hal up.")
+    linked = admin.parent == common / "worktrees"
+    require(allow_primary or linked, "Use uma worktree vinculada. Na raiz, continue usando hal up.")
     first = git(worktree, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0]
     require(first.startswith("worktree "), "O Git não informou o checkout principal.")
     primary = Path(first.removeprefix("worktree ")).resolve(strict=True)
@@ -66,7 +68,7 @@ def git_identity(path):
     require(primary_top is not None and Path(primary_top).resolve() == primary,
             "O repositório precisa de um checkout principal acessível.")
     owner = hashlib.sha256(os.fsencode(admin)).hexdigest()
-    return worktree, primary, common, f"halwt-{owner[:24]}", owner
+    return worktree, primary, common, f"halwt-{owner[:24]}", owner, linked
 
 
 def config_file(directory, value, local_config):
@@ -166,8 +168,20 @@ def lock_project(project):
 
 def native_backup(compose, source, destination):
     require(source, "Configure database.source para backup nativo.")
+    if "service" in source:
+        service = source["service"]
+        ids = compose.docker(
+            "ps", "--no-trunc", "--quiet",
+            "--filter", f"label=com.docker.compose.project.working_dir={compose.primary}",
+            "--filter", f"label=com.docker.compose.service={service}",
+            step="Busca do banco no checkout principal", capture=True,
+        ).decode().splitlines()
+        require(len(ids) == 1, "Suba o banco do HAL no checkout principal para clonar os dados.")
+        container = ids[0]
+    else:
+        container = source["container"]
     fields = compose.docker(
-        "inspect", "--type", "container", source["container"], "--format",
+        "inspect", "--type", "container", container, "--format",
         '{{.Id}} {{.State.Running}} {{index .Config.Labels "' + OWNER + '"}}',
         step="Verificação da origem", capture=True,
     ).decode().strip().split()
@@ -212,7 +226,7 @@ def main():
     parser.add_argument("--config", help="Caminho absoluto alternativo para uso pelo terminal.")
     parser.add_argument("--worktree", default=".", help="Raiz da worktree. Padrão: diretório atual.")
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("plan", "up", "status", "stop"):
+    for action in ("inspect", "plan", "up", "status", "stop"):
         actions.add_parser(action)
     source = actions.add_parser("refresh").add_mutually_exclusive_group(required=True)
     source.add_argument("--from-source", action="store_true", help="Gera e aplica backup nativo da origem configurada.")
@@ -221,29 +235,74 @@ def main():
 
     require(sys.platform in ("linux", "darwin"), "Use Linux, macOS ou um host Linux via SSH/WSL.")
     os.umask(0o077)
-    worktree, primary, common, project, owner = git_identity(arguments.worktree)
-    config = read_config(arguments.config, common)
-    print(f"Projeto isolado {project}", flush=True)
+    action = arguments.action
+    worktree, primary, common, project, owner, linked = git_identity(
+        arguments.worktree, allow_primary=action == "inspect"
+    )
+    private_profile = arguments.config is not None or (common / "hal-isolado" / "project.json").is_file()
+    discovery = discover_hal(primary) if not private_profile else None
+    config = read_config(arguments.config, common) if private_profile else {
+        "gateway": {"service": "hal-gateway", "port": None, "scheme": "http"},
+        "database": {},
+    }
     compose = Compose(config, worktree, primary, project, owner)
-    if arguments.action == "plan":
-        plan_compose(compose, config, worktree, primary)
-        print(f"Compose validado. Banco: {config['database']['engine']}.")
+    if action == "inspect":
+        info = {
+            "primary": not linked,
+            "root": str(primary),
+            "mode": "profile" if private_profile else "automatic" if discovery else "missing",
+            "engine": config["database"].get("engine"),
+            "clone": bool(config["database"].get("source")),
+            "services": [],
+            "url": None,
+        }
+        if linked and (private_profile or discovery):
+            compose.check_daemon()
+            info.update(compose.status_details())
+            info["hasData"] = bool(compose.docker(
+                "volume", "ls", "--quiet", "--filter", f"label={OWNER}={owner}",
+                step="Consulta dos volumes isolados", capture=True,
+            ).strip())
+            if discovery:
+                if info["url"]:
+                    info["url"] += gateway_route(primary)
+                try:
+                    resolve_hal(compose, primary, worktree, discovery)
+                    info.update(engine=compose.database["engine"], clone=bool(compose.database.get("source")))
+                except HalError as error:
+                    info["setupError"] = str(error)
+        print(json.dumps(info))
+        return
+    require(private_profile or discovery or action in ("status", "stop"),
+            "O checkout principal não tem os arquivos Docker do HAL nem um perfil local.")
+
+    def resolve():
+        if discovery:
+            resolve_hal(compose, primary, worktree, discovery)
+        else:
+            plan_compose(compose, config, worktree, primary)
+
+    print(f"Projeto isolado {project}", flush=True)
+    if action == "plan":
+        resolve()
+        print(f"Compose validado. Banco: {compose.database['engine']}.")
         return
     with lock_project(project) as state:
         compose.check_daemon()
         marker = state / f"{project}.refresh-pending"
-        if arguments.action in ("up", "refresh"):
-            plan_compose(compose, config, worktree, primary)
+        if action in ("up", "refresh"):
+            resolve()
             compose.check_resources()
-            if arguments.action == "refresh":
+            if action == "refresh":
+                require("target" in compose.database, "A clonagem deste banco precisa de um perfil local.")
                 refresh(compose, state, marker, arguments)
                 return
-        if arguments.action == "up":
+        if action == "up":
             require(not marker.exists(), "Atualização anterior incompleta. Pare a stack e repita refresh.")
             compose.up()
-        if arguments.action == "stop":
+        if action == "stop":
             compose.stop()
-        if arguments.action in ("up", "status", "stop"):
+        if action in ("up", "status", "stop"):
             if marker.exists():
                 print("Atualização da cópia incompleta.")
             compose.status()

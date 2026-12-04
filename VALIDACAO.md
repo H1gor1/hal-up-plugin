@@ -13,6 +13,8 @@ A validação final confirmou os quatro comandos no Orca e repetiu a prova Docke
 
 Na v0.2.0, a prova usou dois repositórios com worktrees de mesmo nome, e confirmou que cada uma carregou o perfil do seu checkout principal. Também verificou um Compose do checkout principal com override local e um arquivo inválido de mesmo nome na worktree ativa. O fluxo Docker com PostgreSQL 10.5 passou pelo caminho de configuração automática.
 
+Na v0.3.0, o painel passou pelos cenários de ambiente parado e ativo no SDK do Orca, e um teste de interação selecionou outro projeto e confirmou o destino de **Subir com dados** e a URL resultante. O runner resolveu os 28 serviços do Compose de referência em modo de planejamento. A prova Docker com PostgreSQL 10.5 detectou os arquivos HAL na raiz, encontrou o banco ativo pelas etiquetas do Compose, restaurou a cópia e publicou apenas o gateway da worktree. A prova não subiu as imagens privadas nem verificou login ou rotas do projeto de referência.
+
 ## Como reproduzir
 
 ```sh

@@ -4,15 +4,21 @@ Plugin local do Orca e runner para executar uma stack HAL em cada worktree Git v
 
 ## Instalação local
 
-Requer Orca 1.4.248 ou superior, Python 3.10+, Git 2.31+, Docker Engine 28+ com socket Unix local e Docker Compose com `config --format json` e `up --wait`. O piloto foi executado em Linux. Em um host SSH ou WSL, rode o runner e o Docker no próprio host da worktree. Use um terminal com shell compatível com aspas POSIX.
+Requer Orca 1.4.288 ou superior, Python 3.10+, Git 2.31+, Docker Engine 28+ com socket Unix local e Docker Compose com `config --format json` e `up --wait`. O piloto foi executado em Linux. Em um host SSH ou WSL, rode o runner e o Docker no próprio host da worktree. Use um terminal com shell compatível com aspas POSIX.
 
 1. Copie esta pasta para um local privado e estável. Instale pelo menu de Plugins do Orca ou execute `orca plugin install /caminho/absoluto/hal-isolado --json`. O Orca pede sua aprovação para ler workspaces, abrir um terminal e consultar as configurações do plugin.
-2. Nas configurações do HAL Isolado, aponte `runnerPath` para o caminho absoluto de `runner/hal_isolado.py` no host da worktree. Esse é o único caminho configurado no plugin.
-3. Selecione uma worktree vinculada e use **HAL isolado: Preparar e subir**, **HAL isolado: Consultar** ou **HAL isolado: Parar** na paleta. O runner encontra o checkout principal do repositório pelo Git e carrega o perfil desse projeto. O terminal da worktree vinculada mostra o andamento e a URL do gateway.
+2. Abra o ícone de banco **HAL Isolado** na barra lateral. Selecione um projeto e uma worktree vinculada. Em worktrees locais, o painel já usa o runner incluído no plugin. Em outro host, os comandos da paleta usam o `runnerPath` alternativo configurado para aquele host.
+3. Clique em **Subir**, ou **Subir com dados** quando a origem estiver disponível. O painel acompanha os serviços, exibe o endereço do gateway e permite parar e voltar a usar a mesma cópia. **Clonar dados** atualiza a cópia de um ambiente já preparado e parado.
 
-## Configuração do projeto
+## Detecção automática do HAL
 
-Prepare um perfil local por repositório. O runner procura `hal-isolado/project.json` no Git comum do checkout principal, normalmente `.git/hal-isolado/project.json`. Todas as worktrees desse repositório usam o mesmo perfil. Outro projeto tem seu próprio perfil e é selecionado automaticamente ao trocar de worktree.
+O runner encontra o checkout principal pelo Git. Quando ele tem `docker-dependencies.yml` e `.docker-database.yml` ou `docker-database.yml`, inclui os Compose opcionais de desenvolvimento e projeto. Usa o `variables.env` da raiz, com `.variables.env` como alternativa, conserva os nomes DNS internos dos serviços, cria outra rede e volumes e publica só o gateway em uma porta local dinâmica. Os binds de código usam a worktree selecionada quando o caminho existe ali.
+
+A imagem da API vem do Compose do projeto. O modo automático consegue clonar PostgreSQL quando há um banco HAL ativo na raiz. Para clonar Oracle ou SQL Server, use o perfil abaixo com os parâmetros de restauração do motor. Rotas, login ou integrações com requisitos específicos também podem precisar de um perfil da equipe.
+
+## Perfil opcional do projeto
+
+Para personalizar a stack, prepare um perfil local por repositório. O runner procura `hal-isolado/project.json` no Git comum do checkout principal, normalmente `.git/hal-isolado/project.json`. Todas as worktrees desse repositório usam o mesmo perfil. Outro projeto tem seu próprio perfil e é selecionado automaticamente ao trocar de worktree.
 
 Veja o local exato de qualquer worktree do projeto com `git rev-parse --path-format=absolute --git-common-dir`. Crie a pasta `hal-isolado` nesse diretório Git com modo `0700`. Copie [project.json](examples/project.json) e [compose.yaml](examples/compose.yaml) como ponto de partida, com modo `0600`, e crie ali o `runtime.env` com o mesmo modo. Atualize a seção `database` para o banco escolhido. O Compose do exemplo é uma demonstração com PostgreSQL e Nginx públicos. Quem usava a configuração da v0.1.0 pode mover o perfil e seus arquivos auxiliares para essa pasta.
 
