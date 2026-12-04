@@ -1,0 +1,17 @@
+__pycache__/
+.orca/
+.env
+.env.*
+*.env
+backups/
+*.local.*
+*.dump
+*.dmp
+*.bak
+*.sql
+*.pgpass
+*.pem
+*.key
+*.p12
+*.zip
+*.tar*

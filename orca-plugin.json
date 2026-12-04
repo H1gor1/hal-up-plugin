@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "hal-isolado",
+  "name": "HAL Isolado",
+  "version": "0.1.0",
+  "description": "Opera uma stack HAL independente na worktree ativa.",
+  "engines": { "orca": ">=1.4.248" },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "commands": [
+      { "id": "hal-isolado.up", "title": "HAL isolado: Preparar e subir", "when": "workspace" },
+      { "id": "hal-isolado.status", "title": "HAL isolado: Consultar", "when": "workspace" },
+      { "id": "hal-isolado.stop", "title": "HAL isolado: Parar", "when": "workspace" },
+      { "id": "hal-isolado.refresh", "title": "HAL isolado: Clonar dados da raiz", "when": "workspace" }
+    ],
+    "settings": [
+      {
+        "key": "runnerPath",
+        "title": "Caminho absoluto do runner Python no host da worktree",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "configPath",
+        "title": "Caminho absoluto da configuração privada do projeto no mesmo host",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  }
+}

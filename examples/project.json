@@ -1,0 +1,18 @@
+{
+  "gitCommonDir": "/caminho/absoluto/projeto/.git",
+  "composeFiles": ["compose.yaml"],
+  "envFile": "runtime.env",
+  "gateway": {
+    "service": "gateway",
+    "port": 80,
+    "scheme": "http"
+  },
+  "database": {
+    "engine": "postgresql",
+    "service": "db",
+    "dataVolume": "dbdata",
+    "target": {
+      "database": "app"
+    }
+  }
+}

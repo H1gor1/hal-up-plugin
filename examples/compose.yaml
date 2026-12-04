@@ -1,0 +1,31 @@
+services:
+  gateway:
+    image: nginx:alpine
+    pull_policy: never
+    networks: [default, ingress]
+    ports:
+      - target: 80
+        published: '0'
+        host_ip: 127.0.0.1
+        protocol: tcp
+  db:
+    image: postgres:16-alpine
+    pull_policy: never
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_PASSWORD: ${PILOT_DB_PASSWORD:?configure PILOT_DB_PASSWORD no arquivo privado}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -q -h 127.0.0.1 -U postgres -d app']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+networks:
+  default:
+    driver: bridge
+    internal: true
+  ingress:
+    driver: bridge
+volumes:
+  dbdata: {}
